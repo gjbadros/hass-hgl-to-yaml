@@ -2,8 +2,9 @@
 # Copyright (C) 2019 Greg J. Badros <badros@gmail.com>
 # Distributed under the MIT License -- Use at your own risk!
 #
-# pip3 install lark-parser==0.11 #0.12 does *not* work
-# pip3 install braceexpand
+# Requirements: Python 3.10+ and requirements.txt (lark 1.x, braceexpand, PyYAML), e.g.
+#   python3 -m venv ~/.venvs/hgl && ~/.venvs/hgl/bin/pip install -r requirements.txt
+# (lark-parser 0.11 also still works, but needs Python <= 3.12.)
 
 from lark import Lark, Transformer, v_args
 import sys
@@ -16,6 +17,8 @@ import pprint
 import argparse
 from pathlib import Path
 from braceexpand import braceexpand
+
+WEATHER_ENTITY = "weather.oar"  # what the sunny / cloudy conditions test
 
 ap = argparse.ArgumentParser()
 
@@ -381,6 +384,16 @@ class HassOutputter(Transformer):
     def __init__(self, infile, **kwargs):
         self._infile = infile
         super().__init__(kwargs)
+
+    def _ambig(self, alternatives):
+        # lark >= 1.0's Earley parser reports some inputs as ambiguous (ambiguity="explicit")
+        # where 0.x silently picked one tree. When every alternative transforms to the same
+        # value, that value is the answer; otherwise warn and keep the first, as 0.x did.
+        first = alternatives[0]
+        if any(a != first for a in alternatives[1:]):
+            _LOGGER.warning("%s: ambiguous parse with differing results; using the first: %s",
+                            self._infile, alternatives)
+        return first
 
     def mqtt_topic_designation(self, args):
         _LOGGER.debug("mqtt_topic_designation: %s", str(args[0]))
@@ -880,21 +893,23 @@ class HassOutputter(Transformer):
         return result
 
     def GLOBAL_STATE(self, args):
+        # Weather states are HA's standard conditions (weather.* entity). The old Dark Sky
+        # sensor.weather_conditions used "Clear"/"Partly Cloudy" and "Cloudy"/"Rainy".
         if args == 'sunny':
             result = {'condition': 'template',
                       'value_template':
-                      '{{ is_state("sensor.weather_conditions", "Clear") '
-                      'or is_state("sensor.weather_conditions", "Partly Cloudy") }}'}
+                      '{{ states("%s") in ["sunny", "clear-night", "partlycloudy"] }}'
+                      % WEATHER_ENTITY}
         elif args == 'cloudy':
             result = {'condition': 'template',
                       'value_template':
-                      '{{ is_state("sensor.weather_conditions", "Cloudy") '
-                      'or is_state("sensor.weather_conditions", "Rainy") }}'}
+                      '{{ states("%s") in ["cloudy", "rainy", "pouring", "lightning-rainy"] }}'
+                      % WEATHER_ENTITY}
         elif args == 'alarm_away':
             result = {'condition': 'template',
                       'value_template':
-                      '{{ states("alarm_control_panel.area_002") == "armed_away" '
-                      ' or states("alarm_control_panel.area_002") == "armed_vacation" }}'}
+                      '{{ states("alarm_control_panel.main_house") == "armed_away" '
+                      ' or states("alarm_control_panel.main_house") == "armed_vacation" }}'}
         else:
             result = {'condition': 'template',
                       'value_template': '{{ is_state("switch.%s", "true") }}'
@@ -1073,8 +1088,10 @@ class HassOutputter(Transformer):
 
 
 if __name__ == '__main__':
+    # maybe_placeholders=False keeps lark 0.x behaviour: an absent [optional] item is
+    # left out of the children instead of passed as None (lark >= 1.0 default).
     parser = Lark(hass_grammar, start="start", ambiguity="explicit",
-                  propagate_positions=True)
+                  propagate_positions=True, maybe_placeholders=False)
 
     infile = args[1][0]
 
