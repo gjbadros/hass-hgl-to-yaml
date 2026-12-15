@@ -221,6 +221,7 @@ hass_grammar = r"""
               | "ms_between_sleep_and_morning"
               | "sunny"
               | "cloudy"
+              | "alarm_or_vacation"
               | "alarm_away"
 
   ?state_value: RAW_VALUE
@@ -910,6 +911,13 @@ class HassOutputter(Transformer):
                       'value_template':
                       '{{ states("alarm_control_panel.main_house") == "armed_away" '
                       ' or states("alarm_control_panel.main_house") == "armed_vacation" }}'}
+        elif args == 'alarm_or_vacation':
+            # Main house armed stay or away (Elk "stay"/"stay instant" is HA's armed_home), or vacation mode.
+            result = {'condition': 'template',
+                      'value_template':
+                      '{{ states("alarm_control_panel.main_house") in '
+                      '["armed_away", "armed_vacation", "armed_home"]'
+                      ' or is_state("switch.on_vacation", "on") }}'}
         else:
             result = {'condition': 'template',
                       'value_template': '{{ is_state("switch.%s", "true") }}'
