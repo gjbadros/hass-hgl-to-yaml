@@ -10,6 +10,7 @@ from lark import Lark, Transformer, v_args
 import sys
 import re
 import copy
+import json
 import yaml
 import collections
 import logging
@@ -352,6 +353,17 @@ def output_comment():
     pass
 
 
+def media_playing_condition(entity_ids):
+    """Condition: at least one of the comma-separated media players is playing or buffering."""
+    eis = [ei.strip() for ei in entity_ids.split(',') if ei.strip()]
+    if len(eis) == 1:
+        tmpl = "{{ is_state(\"%s\", [\"playing\", \"buffering\"]) }}" % eis[0]
+    else:
+        tmpl = ("{{ %s | select(\"is_state\", [\"playing\", \"buffering\"]) | list | count > 0 }}"
+                % json.dumps(eis))
+    return {'condition': 'template', 'value_template': tmpl}
+
+
 def template_from_condis(connector, vals, is_val):
     answer = "{{"
     jc = " " + connector + " "
@@ -416,10 +428,15 @@ class HassOutputter(Transformer):
             if self.last_alias:
                 name = "wmqtt_" + self.last_alias
                 self.last_alias = None
-            new_d['condition'] = {
+            # A "while/when" condition written in the .hgl rule (kept; it used to be overwritten).
+            hgl_condition = new_d.get('condition') if new_d.pop('_when_or_while', None) else None
+            new_d['condition'] = None   # placeholder: keeps the key where it was (before action)
+            conditions = [{
                 'condition': 'template',
                 'value_template':
-                "{{ trigger.payload | trim == \"%s\" }}" % exp_msg}
+                "{{ trigger.payload | trim == \"%s\" }}" % exp_msg}]
+            if hgl_condition:
+                conditions.append(hgl_condition)
             action = new_d['action']
             action['service'] = media_cleanups(
                 expand_star(e, action['service']))
@@ -431,6 +448,11 @@ class HassOutputter(Transformer):
             else:
                 action['service'] = service_default(
                     default_domain, action['service'])
+            if action['service'] == 'media_player.media_pause' and action.get('entity_id'):
+                # Pausing a Cast player that isn't playing raises "Failed to execute pause" and logs an
+                # automation error, so only pause when something is actually playing.
+                conditions.append(media_playing_condition(action['entity_id']))
+            new_d['condition'] = conditions[0] if len(conditions) == 1 else conditions
             output_automation_rule(new_d, name)
 
     @v_args(tree=True)
